@@ -34,10 +34,30 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 echo "== 1. Tai ISO va kiem tra sha256 =="
-curl -fL --retry 3 -o "$ISO" "$ISO_URL"
+rm -f "$ISO"
+if command -v aria2c >/dev/null 2>&1; then
+  aria2c -x 4 -s 4 -k 1M -c \
+    --max-tries=5 --retry-wait=5 --timeout=30 --summary-interval=15 \
+    -d "${ISO%/*}" -o "${ISO##*/}" "$ISO_URL"
+else
+  n=0
+  until [ "$n" -ge 5 ]; do
+    curl --http1.1 -fL -C - \
+      --no-progress-meter \
+      --connect-timeout 15 \
+      --speed-time 30 --speed-limit 10000 \
+      -o "$ISO" "$ISO_URL" && break
+    n=$((n + 1))
+    echo "::warning::Tai ISO bi gian doan (lan $n/5), thu resume sau 5s..."
+    sleep 5
+  done
+  [ "$n" -lt 5 ] || { echo "Tai ISO that bai sau 5 lan thu"; exit 1; }
+fi
+
 base="${ISO_URL%/*}"
 name="${ISO_URL##*/}"
-curl -fL --retry 3 -o "$WORK/sha256sum.txt" "$base/sha256sum.txt"
+curl --http1.1 -fL --retry 5 --retry-all-errors --no-progress-meter \
+  -o "$WORK/sha256sum.txt" "$base/sha256sum.txt"
 awk -v f="$name" '$2==f || $2=="*"f {print $1"  ""'"$ISO"'"}' "$WORK/sha256sum.txt" > "$WORK/sha.check"
 [ -s "$WORK/sha.check" ] || { echo "Khong tim thay $name trong sha256sum.txt"; exit 1; }
 sha256sum -c "$WORK/sha.check"

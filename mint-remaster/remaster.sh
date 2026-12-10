@@ -11,9 +11,9 @@ OUT="${OUT:-$PWD/out}"
 
 # ---------------- CHINH O DAY ----------------
 # Go bo (chi go neu ke hoach go khong keo theo mint-meta/xfce/firefox...)
-REMOVE_PKGS="${REMOVE_PKGS:-thunderbird hexchat transmission-gtk pidgin}"
+REMOVE_PKGS="${REMOVE_PKGS:-thunderbird hexchat transmission-gtk pidgin hypnotix rhythmbox warpinator webapp-manager thingy drawing simple-scan onboard sticky mintbackup timeshift}"
 # Cai them
-ADD_PKGS="${ADD_PKGS:-systemd-zram-generator tlp thermald fcitx5 fcitx5-unikey fcitx5-config-qt fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 fcitx5-frontend-qt5 im-config intel-media-va-driver-non-free vainfo git}"
+ADD_PKGS="${ADD_PKGS:-systemd-zram-generator tlp thermald fcitx5 fcitx5-unikey fcitx5-config-qt fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 fcitx5-frontend-qt5 im-config intel-media-va-driver-non-free vainfo}"
 # Tat dich vu nen
 DISABLE_UNITS="${DISABLE_UNITS:-cups.service cups-browsed.service ModemManager.service apt-daily.timer apt-daily-upgrade.timer}"
 # Kernel moi, cai xong se khoa update
@@ -82,22 +82,24 @@ echo "Kernel mac dinh sau khi cai: $newk"
 dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'linux-image*' 'linux-headers*' 'linux-modules*' 'linux-generic*' 2>/dev/null \
   | awk '$1=="ii"{print $2}' | xargs -r apt-mark hold
 
-# --- Go bo, co kiem tra truoc (dry-run) ---
-pkgs=()
-for pat in $REMOVE_PKGS; do
-  while read -r p; do
-    [ -n "$p" ] && pkgs+=("$p")
-  done < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' "$pat" 2>/dev/null | awk '$1=="ii"{print $2}')
+# --- Go bo tung app, kiem tra truoc (dry-run) ---
+# Danh dau moi thu mint-meta keo theo la "manual" de go 1 app khong keo sap he thong
+for m in $(dpkg-query -W -f='${Package}\n' 'mint-meta*' 2>/dev/null); do
+  for d in $(apt-cache depends --installed "$m" | awk '/Depends:|Recommends:/{print $2}' | grep -v '^<'); do
+    apt-mark manual "$d" >/dev/null 2>&1 || true
+  done
 done
-if [ "${#pkgs[@]}" -gt 0 ]; then
-  plan=$(apt-get -s purge --autoremove "${pkgs[@]}")
-  if grep -Eq '^(Purg|Remv) (mint-meta|xfce4-session|firefox|casper|ubiquity|network-manager|xorg|lightdm|linux-image)' <<<"$plan"; then
-    echo "::warning::Ke hoach go bo dung vao goi loi, BO QUA buoc go bo"
-    echo "$plan" | grep '^Purg' || true
-  else
-    apt-get -y purge --autoremove "${pkgs[@]}"
-  fi
-fi
+core='^(Purg|Remv) (xfce4-session|xfce4-panel|xfdesktop4|thunar|firefox|casper|ubiquity|network-manager|xorg|xserver-xorg|lightdm|linux-image|pipewire|wireplumber|mintstick)'
+for pat in $REMOVE_PKGS; do
+  for p in $(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' "$pat" 2>/dev/null | awk '$1=="ii"{print $2}'); do
+    plan=$(apt-get -s purge "$p")
+    if grep -Eq "$core" <<<"$plan"; then
+      echo "::warning::Bo qua $p vi go no se keo theo goi loi"
+    else
+      apt-get -y purge "$p"
+    fi
+  done
+done
 
 # --- Cai them ---
 plan=$(apt-get -s install --no-install-recommends $ADD_PKGS)
@@ -129,22 +131,64 @@ echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT i915.enable_psr=0 
 # Chon fcitx5 lam bo go mac dinh
 echo 'run_im fcitx5' > /etc/skel/.xinputrc
 
-# Cau hinh hang phim tren; USB can phan vung persistence (can mang)
-cat > /usr/local/bin/chromebook-setup <<'HELPER'
+
+# Tao phan vung persistence tren chinh USB dang chay (chi can chay 1 lan)
+cat > /usr/local/bin/usb-persist <<'HELPER'
 #!/usr/bin/env bash
 set -euo pipefail
-if grep -q 'boot=casper' /proc/cmdline && ! lsblk -rno LABEL | grep -qxE 'casper-rw|writable'; then
-  echo "USB chua co phan vung persistence, thiet lap se mat khi tat may."; exit 1
+[ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+if lsblk -rno LABEL | grep -xE 'casper-rw|writable' >/dev/null; then
+  echo "Da co phan vung persistence."; exit 0
 fi
-d="$HOME/.cache/chromebook-setup"; mkdir -p "$d"; cd "$d"
-for r in cros-keyboard-map; do
-  if [ -d "$r" ]; then git -C "$r" pull --ff-only
-  else git clone --depth 1 "https://github.com/WeirdTreeThing/$r"; fi
-done
-( cd cros-keyboard-map && ./install.sh )
-echo "Xong. Khoi dong lai may."
+src=$(findmnt -no SOURCE /cdrom) || { echo "Khong chay tu USB live."; exit 1; }
+pk=$(lsblk -dno PKNAME "$src"); disk=${pk:+/dev/$pk}; disk=${disk:-$src}
+[ "$(lsblk -dno TRAN "$disk")" = usb ] || { echo "$disk khong phai USB, dung lai."; exit 1; }
+lsblk -o NAME,SIZE,FSTYPE,LABEL "$disk"
+if [ "${1:-}" != --auto ]; then
+  read -rp "Tao phan vung luu du lieu o cho trong cua $disk? (go yes) " a
+  [ "$a" = yes ] || exit 1
+fi
+big() { [ "$(lsblk -bdno SIZE "$1")" -gt 1073741824 ]; }  # > 1 GiB
+last() { lsblk -rnpo NAME,TYPE "$disk" | awk '$2=="part"{print $1}' | sort -V | tail -1; }
+# Phan vung trong tu lan chay truoc (neu co) thi dung lai
+p=$(last)
+# (ISO co the co phan vung dem rat nho khong co filesystem: khong duoc dung toi)
+if [ -z "$p" ] || ! big "$p" || [ -n "$(blkid -p -o value -s TYPE "$p" || true)" ]; then
+  old=$p
+  if [ "$(blkid -p -o value -s PTTYPE "$disk")" = gpt ]; then
+    sfdisk --no-reread --force --relocate gpt-bak-std "$disk"
+  fi
+  echo ',,L' | sfdisk --no-reread --force --append "$disk"
+  partx -a "$disk" 2>/dev/null || true
+  udevadm settle
+  p=$(last)
+  [ "$p" != "$old" ] || { echo "Khoi dong lai roi chay usb-persist lan nua."; exit 0; }
+fi
+big "$p" || { echo "Khong du cho trong tren USB."; exit 1; }
+mkfs.ext4 -F -L casper-rw "$p"
+udevadm settle
+touch /run/usb-persist-created
+echo "Xong. Khoi dong lai de bat dau luu du lieu."
 HELPER
-chmod 755 /usr/local/bin/chromebook-setup
+chmod 755 /usr/local/bin/usb-persist
+
+# Lan boot USB dau tien: tu tao persistence roi khoi dong lai
+cat > /etc/systemd/system/usb-persist.service <<'UNIT'
+[Unit]
+Description=Tao phan vung persistence tren USB (lan dau)
+ConditionKernelCommandLine=boot=casper
+ConditionKernelCommandLine=persistent
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/usb-persist --auto
+# Chi khoi dong lai khi VUA tao xong (tranh lap vo han)
+ExecStartPost=/bin/sh -c '[ ! -e /run/usb-persist-created ] || systemctl --no-block reboot'
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl enable usb-persist.service
 
 mkdir -p /etc/skel/.config/fcitx5
 cat > /etc/skel/.config/fcitx5/profile <<'PROFILE'
@@ -189,6 +233,31 @@ chroot "$R" /usr/bin/env KERNEL_PKG="$KERNEL_PKG" \
   DISABLE_UNITS="$DISABLE_UNITS" DISABLE_RDD_SANDBOX="$DISABLE_RDD_SANDBOX" \
   bash /tmp/customize.sh
 
+echo "== 4b. Patch am thanh va phim Chromebook =="
+# Ghim commit/tag de ban build khong tu doi theo code ben thu ba
+fetch() { # url ref thu_muc
+  git init -q "$3"
+  git -C "$3" fetch -q --depth 1 "$1" "$2"
+  git -C "$3" checkout -q FETCH_HEAD
+}
+S="$WORK/src"; mkdir -p "$S"
+
+# Am thanh Gemini Lake: cau hinh ALSA UCM cua chrultrabook
+fetch https://github.com/WeirdTreeThing/alsa-ucm-conf-cros 109a49349d5a9cd1a3a3e42c88da67453bc35ce9 "$S/ucm"
+cp -r "$S/ucm/ucm2/." "$R/usr/share/alsa/ucm2/"
+cp -r "$S/ucm/overrides/." "$R/usr/share/alsa/ucm2/conf.d/"
+chroot "$R" apt-mark hold alsa-ucm-conf   # tranh apt ghi de patch
+
+# Hang phim tren: keyd + cau hinh vivaldi mac dinh (back, forward, refresh, ...)
+fetch https://github.com/rvaiya/keyd refs/tags/v2.6.0 "$S/keyd"
+make -C "$S/keyd"
+make -C "$S/keyd" install DESTDIR="$R" PREFIX=/usr/local FORCE_SYSTEMD=1
+fetch https://github.com/WeirdTreeThing/cros-keyboard-map 965a6839dcf17627e717dc07bfde0650f882679b "$S/keymap"
+mkdir -p "$R/etc/keyd" "$R/etc/libinput"
+python3 "$S/keymap/cros-keyboard-map.py" -f "$R/etc/keyd/cros.conf"
+cat "$S/keymap/local-overrides.quirks" >> "$R/etc/libinput/local-overrides.quirks"
+chroot "$R" systemctl enable keyd
+
 chroot "$R" dpkg-query -W --showformat='${Package}\t${Version}\n' > "$STAGE/casper/filesystem.manifest"
 rm -f "$R/tmp/customize.sh"
 rm -f "$R/etc/resolv.conf"
@@ -213,8 +282,8 @@ rm -rf --one-file-system "$R"
 echo "== 6. Sua grub: bat san persistent, tat PSR i915 =="
 for f in "$STAGE/boot/grub/grub.cfg" "$STAGE/boot/grub/loopback.cfg"; do
   [ -f "$f" ] || continue
-  sed -i '0,/quiet splash --/s//persistent i915.enable_psr=0 mem_sleep_default=s2idle quiet splash --/' "$f"
-  grep -q 'persistent i915.enable_psr=0 mem_sleep_default=s2idle' "$f" || { echo "Khong tim thay dong 'quiet splash --' trong $f"; exit 1; }
+  sed -i '0,/quiet splash --/s//persistent i915.enable_psr=0 mem_sleep_default=s2idle noprompt quiet splash --/' "$f"
+  grep -q 'persistent i915.enable_psr=0 mem_sleep_default=s2idle noprompt' "$f" || { echo "Khong tim thay dong 'quiet splash --' trong $f"; exit 1; }
 done
 g="$STAGE/boot/grub/grub.cfg"
 if grep -qE '^[[:space:]]*set timeout=' "$g"; then

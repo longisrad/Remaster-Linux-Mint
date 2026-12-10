@@ -1,0 +1,44 @@
+name: Remaster Linux Mint
+
+on:
+  workflow_dispatch:
+    inputs:
+      iso_url:
+        description: "Link ISO Mint Xfce goc (cung thu muc phai co sha256sum.txt)"
+        required: true
+        default: "https://mirrors.edge.kernel.org/linuxmint/stable/22.3/linuxmint-22.3-xfce-64bit.iso"
+      disable_rdd_sandbox:
+        description: "Tat sandbox RDD cua Firefox de giai ma phan cung (true/false). Mac dinh false = giu sandbox"
+        required: true
+        default: "false"
+
+jobs:
+  remaster:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Giai phong dung luong runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Cai cong cu
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y squashfs-tools xorriso
+
+      - name: Remaster ISO
+        env:
+          ISO_URL: ${{ inputs.iso_url }}
+          DISABLE_RDD_SANDBOX: ${{ inputs.disable_rdd_sandbox }}
+        run: sudo -E bash mint-remaster/remaster.sh
+
+      - name: Upload ISO
+        uses: actions/upload-artifact@v4
+        with:
+          name: linuxmint-xfce-remaster
+          path: out/*.iso
+          compression-level: 0
+          retention-days: 3

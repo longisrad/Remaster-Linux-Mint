@@ -13,7 +13,7 @@ OUT="${OUT:-$PWD/out}"
 # Go bo (chi go neu ke hoach go khong keo theo mint-meta/xfce/firefox...)
 REMOVE_PKGS="${REMOVE_PKGS:-thunderbird hexchat transmission-gtk pidgin hypnotix rhythmbox warpinator webapp-manager thingy drawing simple-scan onboard sticky mintbackup timeshift}"
 # Cai them
-ADD_PKGS="${ADD_PKGS:-systemd-zram-generator tlp thermald fcitx5 fcitx5-unikey fcitx5-config-qt fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 fcitx5-frontend-qt5 im-config intel-media-va-driver-non-free vainfo}"
+ADD_PKGS="${ADD_PKGS:-systemd-zram-generator tlp thermald fcitx5 fcitx5-unikey fcitx5-config-qt fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 fcitx5-frontend-qt5 im-config intel-media-va-driver-non-free vainfo swh-plugins}"
 # Tat dich vu nen
 DISABLE_UNITS="${DISABLE_UNITS:-cups.service cups-browsed.service ModemManager.service apt-daily.timer apt-daily-upgrade.timer}"
 # Kernel moi, cai xong se khoa update
@@ -148,9 +148,112 @@ printf 'vm.swappiness=100\nvm.page-cluster=0\n' > /etc/sysctl.d/99-zram.conf
 mkdir -p /etc/default/grub.d
 echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT i915.enable_psr=0 mem_sleep_default=s2idle"' > /etc/default/grub.d/99-chromebook.cfg
 
-# Chon fcitx5 lam bo go mac dinh
-echo 'run_im fcitx5' > /etc/skel/.xinputrc
+# Xoa bieu tuong "Install Linux Mint" tren Desktop/Menu cho ban chay USB
+rm -f /usr/share/applications/ubiquity*.desktop /etc/skel/Desktop/ubiquity*.desktop
 
+# Chon fcitx5 lam bo go mac dinh + tu khoi dong cung Xfce
+echo 'run_im fcitx5' > /etc/skel/.xinputrc
+mkdir -p /etc/xdg/autostart
+cat > /etc/xdg/autostart/fcitx5.desktop <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=Fcitx 5
+Exec=fcitx5 -d
+DESKTOP
+
+# Tuy chinh rieng cho phien Live USB: xoa icon cai neu con sot + tat khoa man hinh khi gap nap
+cat > /etc/xdg/autostart/live-tweak.desktop <<'LIVETWEAK'
+[Desktop Entry]
+Type=Application
+Name=Live USB Tweaks
+Exec=sh -c 'grep -qw boot=casper /proc/cmdline && { rm -f "$HOME"/Desktop/ubiquity*.desktop; xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/lock-screen-suspend-hibernate -n -t bool -s false; } || true'
+LIVETWEAK
+
+# Bao ve loa ngoai Chromebook (HPF 180Hz + Gain 45% + Limiter -3dB), giu nguyen tai nghe/BT
+mkdir -p /etc/pipewire/pipewire.conf.d /etc/wireplumber/main.lua.d
+cat > /etc/pipewire/pipewire.conf.d/50-speaker-protect.conf <<'PIPEWIRE'
+context.modules = [
+  { name = libpipewire-module-filter-chain
+    args = {
+      node.description = "Speakers (Safe)"
+      media.name       = "Speakers (Safe)"
+      filter.graph = {
+        nodes = [
+          { type = builtin name = hp_l label = bq_highpass control = { "Freq" = 180.0 "Q" = 0.707 } }
+          { type = builtin name = hp_r label = bq_highpass control = { "Freq" = 180.0 "Q" = 0.707 } }
+          { type = builtin name = gain_l label = mixer control = { "Gain 1" = 0.45 } }
+          { type = builtin name = gain_r label = mixer control = { "Gain 1" = 0.45 } }
+          { type = ladspa name = limiter
+            plugin = /usr/lib/ladspa/fast_lookahead_limiter_1913.so
+            label = fastLookaheadLimiter
+            control = {
+              "Input gain (dB)" = 0.0
+              "Limit (dB)" = -3.0
+              "Release time (s)" = 0.25
+            }
+          }
+        ]
+        links = [
+          { output = "hp_l:Out" input = "gain_l:In 1" }
+          { output = "hp_r:Out" input = "gain_r:In 1" }
+          { output = "gain_l:Out" input = "limiter:Input 1" }
+          { output = "gain_r:Out" input = "limiter:Input 2" }
+        ]
+        inputs  = [ "hp_l:In" "hp_r:In" ]
+        outputs = [ "limiter:Output 1" "limiter:Output 2" ]
+      }
+      audio.channels = 2
+      audio.position = [ FL FR ]
+      capture.props = {
+        node.name        = "speaker_protected"
+        media.class      = "Audio/Sink"
+        priority.session = 950
+      }
+      playback.props = {
+        node.name           = "speaker_protected.out"
+        target.object       = "alsa_output.pci-0000_00_0e.0-platform-glk_da7219_def.HiFi__hw_sofglkda7219max__sink"
+        node.passive        = true
+        node.dont-fallback  = true
+        node.dont-reconnect = true
+      }
+    }
+  }
+]
+PIPEWIRE
+
+cat > /etc/wireplumber/main.lua.d/51-speaker-protect.lua <<'WIREPLUMBER'
+alsa_monitor.rules = alsa_monitor.rules or {}
+table.insert(alsa_monitor.rules, {
+  matches = {
+    {
+      { "node.name", "equals", "alsa_output.pci-0000_00_0e.0-platform-glk_da7219_def.HiFi__hw_sofglkda7219max__sink" },
+    },
+  },
+  apply_properties = {
+    ["priority.session"] = 500,
+  },
+})
+WIREPLUMBER
+
+cat > /usr/local/bin/speaker-protect-init <<'SPKINIT'
+#!/usr/bin/env bash
+sink="alsa_output.pci-0000_00_0e.0-platform-glk_da7219_def.HiFi__hw_sofglkda7219max__sink"
+for _ in $(seq 1 15); do
+  if pactl list short sinks 2>/dev/null | grep -qF "$sink"; then
+    pactl set-sink-volume "$sink" 100% 2>/dev/null || true
+    exit 0
+  fi
+  sleep 1
+done
+SPKINIT
+chmod 755 /usr/local/bin/speaker-protect-init
+
+cat > /etc/xdg/autostart/speaker-protect-init.desktop <<'SPKDESKTOP'
+[Desktop Entry]
+Type=Application
+Name=Init Safe Speaker Volume
+Exec=/usr/local/bin/speaker-protect-init
+SPKDESKTOP
 
 # Tao phan vung persistence tren chinh USB dang chay (chi can chay 1 lan)
 cat > /usr/local/bin/usb-persist <<'HELPER'
@@ -326,7 +429,7 @@ grep -vE ' \./(casper/(filesystem\.(squashfs|manifest|size)|vmlinuz|initrd[^ ]*)
     ./casper/filesystem.size ./casper/vmlinuz ".$initrd_path" ./boot/grub/grub.cfg ./boot/grub/loopback.cfg ) >> "$WORK/md5sum.new"
 
 echo "== 8. Tao ISO moi (giu nguyen cau truc boot cua ISO goc) =="
-xorriso -indev "$ISO" -outdev "$OUTISO" -boot_image any replay \
+xorriso -indev "$ISO" -outdev "$OUTISO" \
   -map "$STAGE/casper/filesystem.squashfs" /casper/filesystem.squashfs \
   -map "$STAGE/casper/filesystem.manifest" /casper/filesystem.manifest \
   -map "$STAGE/casper/filesystem.size" /casper/filesystem.size \
@@ -335,6 +438,7 @@ xorriso -indev "$ISO" -outdev "$OUTISO" -boot_image any replay \
   -map "$STAGE/boot/grub/grub.cfg" /boot/grub/grub.cfg \
   -map "$STAGE/boot/grub/loopback.cfg" /boot/grub/loopback.cfg \
   -map "$WORK/md5sum.new" /md5sum.txt \
+  -boot_image any replay \
   -commit
 
 ( cd "$OUT" && sha256sum "${OUTISO##*/}" > "${OUTISO##*/}.sha256" )

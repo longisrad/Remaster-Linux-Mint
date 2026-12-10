@@ -8,9 +8,16 @@ on:
         required: true
         default: "https://mirrors.edge.kernel.org/linuxmint/stable/22.3/linuxmint-22.3-xfce-64bit.iso"
       disable_rdd_sandbox:
-        description: "Tat sandbox RDD cua Firefox de giai ma phan cung (true/false). Mac dinh false = giu sandbox"
-        required: true
-        default: "false"
+        description: "Tat sandbox RDD cua Firefox de giai ma phan cung . Mac dinh false = giu sandbox"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mint-remaster
+  cancel-in-progress: true
 
 jobs:
   remaster:
@@ -39,6 +46,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: linuxmint-xfce-remaster
-          path: out/*.iso
+          path: out/*
           compression-level: 0
           retention-days: 3

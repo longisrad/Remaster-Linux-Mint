@@ -34,7 +34,7 @@ jobs:
       - name: Cai cong cu
         run: |
           sudo apt-get update
-          sudo apt-get install -y squashfs-tools xorriso
+          sudo apt-get install -y squashfs-tools xorriso build-essential git
 
       - name: Remaster ISO
         env:

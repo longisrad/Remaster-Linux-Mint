@@ -7,6 +7,26 @@ on:
         description: "Link ISO Mint Xfce goc (cung thu muc phai co sha256sum.txt)"
         required: true
         default: "https://mirrors.edge.kernel.org/linuxmint/stable/22.3/linuxmint-22.3-xfce-64bit.iso"
+      upgrade_kernel:
+        description: "Nang kernel HWE len ISO (false = giu kernel goc cua ISO, an toan nhat)"
+        type: boolean
+        default: false
+      min_kernel:
+        description: "Chi dung khi upgrade_kernel=true: kernel HWE toi thieu chap nhan (ha xuong neu build bao Kernel moi nhat < ...)"
+        required: true
+        default: "6.19"
+      auto_update:
+        description: "Tu dong cap nhat goi trong Linux (khong bao gio dong vao kernel/grub): off, security hoac all"
+        type: choice
+        options:
+          - "off"
+          - "security"
+          - "all"
+        default: "off"
+      timezone:
+        description: "Mui gio mac dinh, vi du Asia/Ho_Chi_Minh (doi lai sau bang menu 'Chon mui gio')"
+        type: string
+        default: "Asia/Ho_Chi_Minh"
       disable_rdd_sandbox:
         description: "Tat sandbox RDD cua Firefox de giai ma phan cung . Mac dinh false = giu sandbox"
         type: boolean
@@ -39,6 +59,10 @@ jobs:
       - name: Remaster ISO
         env:
           ISO_URL: ${{ inputs.iso_url }}
+          MIN_KERNEL: ${{ inputs.min_kernel }}
+          UPGRADE_KERNEL: ${{ inputs.upgrade_kernel }}
+          AUTO_UPDATE: ${{ inputs.auto_update }}
+          TIMEZONE: ${{ inputs.timezone }}
           DISABLE_RDD_SANDBOX: ${{ inputs.disable_rdd_sandbox }}
         run: sudo -E bash mint-remaster/remaster.sh
 

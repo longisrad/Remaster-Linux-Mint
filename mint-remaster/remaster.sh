@@ -239,7 +239,6 @@ context.modules = [
         target.object       = "alsa_output.pci-0000_00_0e.0-platform-glk_da7219_def.HiFi__hw_sofglkda7219max__sink"
         node.passive        = true
         node.dont-fallback  = true
-        node.dont-reconnect = true
       }
     }
   }
@@ -263,13 +262,16 @@ WIREPLUMBER
 cat > /usr/local/bin/speaker-protect-init <<'SPKINIT'
 #!/usr/bin/env bash
 sink="alsa_output.pci-0000_00_0e.0-platform-glk_da7219_def.HiFi__hw_sofglkda7219max__sink"
+# Chi mo loa that 100% khi bo loc DA noi vao no; nguoc lai giu 40% de bao ve loa
 for _ in $(seq 1 15); do
-  if pactl list short sinks 2>/dev/null | grep -qF "$sink"; then
+  if pw-link -l 2>/dev/null | grep -A4 "^$sink:playback_" | grep -qF '|<- speaker_protected.out:'; then
     pactl set-sink-volume "$sink" 100% 2>/dev/null || true
+    pactl set-default-sink speaker_protected 2>/dev/null || true
     exit 0
   fi
   sleep 1
 done
+pactl set-sink-volume "$sink" 40% 2>/dev/null || true
 SPKINIT
 chmod 755 /usr/local/bin/speaker-protect-init
 

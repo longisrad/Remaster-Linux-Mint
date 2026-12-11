@@ -7,30 +7,17 @@ on:
         description: "Link ISO Mint Xfce goc (cung thu muc phai co sha256sum.txt)"
         required: true
         default: "https://mirrors.edge.kernel.org/linuxmint/stable/22.3/linuxmint-22.3-xfce-64bit.iso"
-      upgrade_kernel:
-        description: "Nang kernel HWE len ISO (false = giu kernel goc cua ISO, an toan nhat)"
-        type: boolean
-        default: false
-      min_kernel:
-        description: "Chi dung khi upgrade_kernel=true: kernel HWE toi thieu chap nhan (ha xuong neu build bao Kernel moi nhat < ...)"
+      username:
+        description: "Ten dang nhap (chu thuong, khong dau)"
         required: true
-        default: "6.19"
-      auto_update:
-        description: "Tu dong cap nhat goi trong Linux (khong bao gio dong vao kernel/grub): off, security hoac all"
-        type: choice
-        options:
-          - "off"
-          - "security"
-          - "all"
-        default: "off"
+        default: "mint"
+      password:
+        description: "Mat khau (de trong = trung ten dang nhap, se nhac doi)"
+        required: false
       timezone:
-        description: "Mui gio mac dinh, vi du Asia/Ho_Chi_Minh (doi lai sau bang menu 'Chon mui gio')"
-        type: string
+        description: "Mui gio, vi du Asia/Ho_Chi_Minh"
+        required: true
         default: "Asia/Ho_Chi_Minh"
-      disable_rdd_sandbox:
-        description: "Tat sandbox RDD cua Firefox de giai ma phan cung . Mac dinh false = giu sandbox"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -40,7 +27,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  remaster:
+  disk:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -54,22 +41,33 @@ jobs:
       - name: Cai cong cu
         run: |
           sudo apt-get update
-          sudo apt-get install -y squashfs-tools xorriso build-essential git aria2
+          sudo apt-get install -y squashfs-tools xorriso build-essential git aria2 gdisk dosfstools
 
       - name: Remaster ISO
         env:
           ISO_URL: ${{ inputs.iso_url }}
-          MIN_KERNEL: ${{ inputs.min_kernel }}
-          UPGRADE_KERNEL: ${{ inputs.upgrade_kernel }}
-          AUTO_UPDATE: ${{ inputs.auto_update }}
           TIMEZONE: ${{ inputs.timezone }}
-          DISABLE_RDD_SANDBOX: ${{ inputs.disable_rdd_sandbox }}
+          AUTO_UPDATE: security
+          UPGRADE_KERNEL: "true"
+          MIN_KERNEL: "7.0"
+          DISABLE_RDD_SANDBOX: "false"
         run: sudo -E bash mint-remaster/remaster.sh
 
-      - name: Upload ISO
+      - name: Tao anh dia cai san
+        env:
+          USERNAME: ${{ inputs.username }}
+        run: |
+          # Doc mat khau tu file su kien de khong hien trong log
+          PASSWORD=$(jq -r '.inputs.password // ""' "$GITHUB_EVENT_PATH")
+          [ -z "$PASSWORD" ] || echo "::add-mask::$PASSWORD"
+          export PASSWORD
+          sudo rm -rf work
+          sudo -E env USERNAME="$USERNAME" bash mint-remaster/make-disk.sh
+
+      - name: Upload anh dia
         uses: actions/upload-artifact@v4
         with:
-          name: linuxmint-xfce-remaster
-          path: out/*
-          compression-level: 0
+          name: mint-chromebook-disk
+          path: out-disk/mint-chromebook.bin
+          compression-level: 6
           retention-days: 3

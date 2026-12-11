@@ -11,7 +11,7 @@ OUT="${OUT:-$PWD/out}"
 
 # ---------------- CHINH O DAY ----------------
 # Go bo (chi go neu ke hoach go khong keo theo mint-meta/xfce/firefox...)
-REMOVE_PKGS="${REMOVE_PKGS:-thunderbird hexchat transmission-gtk pidgin hypnotix rhythmbox warpinator webapp-manager thingy drawing simple-scan onboard sticky mintbackup timeshift libreoffice* mintwelcome orca speech-dispatcher brltty system-config-printer hplip ibus*}"
+REMOVE_PKGS="${REMOVE_PKGS:-thunderbird hexchat transmission-gtk pidgin hypnotix rhythmbox warpinator webapp-manager thingy drawing simple-scan onboard sticky mintbackup timeshift mintwelcome orca speech-dispatcher brltty system-config-printer hplip ibus*}"
 # Cai them
 ADD_PKGS="${ADD_PKGS:-systemd-zram-generator tlp thermald fcitx5 fcitx5-unikey fcitx5-config-qt fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 fcitx5-frontend-qt5 im-config intel-media-va-driver-non-free vainfo swh-plugins zenity}"
 # Tat dich vu nen

@@ -201,7 +201,7 @@ cat > /etc/xdg/autostart/live-tweak.desktop <<'LIVETWEAK'
 [Desktop Entry]
 Type=Application
 Name=Live USB Tweaks
-Exec=sh -c 'grep -qw boot=casper /proc/cmdline && { rm -f "$HOME"/Desktop/ubiquity*.desktop; xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/lock-screen-suspend-hibernate -n -t bool -s false; } || true'
+Exec=sh -c 'grep -qw boot=casper /proc/cmdline && { rm -f "$HOME"/Desktop/ubiquity*.desktop; xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/lock-screen-suspend-hibernate -n -t bool -s false; for a in ac battery; do xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/lid-action-on-$a -n -t uint -s 1; done; } || true'
 LIVETWEAK
 
 # Bao ve loa ngoai Chromebook (HPF 180Hz + Gain 45% + Limiter -3dB), giu nguyen tai nghe/BT
@@ -566,6 +566,7 @@ t "policies.json" has /etc/firefox/policies/policies.json media.av1.enabled
 echo "  Mui gio: $(timedatectl show -p Timezone --value)"
 t "chon-mui-gio" test -x /usr/local/bin/chon-mui-gio
 t "khong con icon cai dat" sh -c '! ls "$HOME"/Desktop/ubiquity*.desktop'
+t "gap nap = ngu (suspend)" sh -c 'xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/lid-action-on-battery | grep -qx 1'
 t "khong khoa man hinh khi gap nap" sh -c 'xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/lock-screen-suspend-hibernate | grep -qx false'
 for a in mintupdate mintreport mintwelcome; do
   f=/etc/xdg/autostart/$a.desktop

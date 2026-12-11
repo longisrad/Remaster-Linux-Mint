@@ -11,13 +11,23 @@ OUT="${OUT:-$PWD/out}"
 
 # ---------------- CHINH O DAY ----------------
 # Go bo (chi go neu ke hoach go khong keo theo mint-meta/xfce/firefox...)
-REMOVE_PKGS="${REMOVE_PKGS:-thunderbird hexchat transmission-gtk pidgin hypnotix rhythmbox warpinator webapp-manager thingy drawing simple-scan onboard sticky mintbackup timeshift}"
+REMOVE_PKGS="${REMOVE_PKGS:-thunderbird hexchat transmission-gtk pidgin hypnotix rhythmbox warpinator webapp-manager thingy drawing simple-scan onboard sticky mintbackup timeshift libreoffice* mintwelcome orca speech-dispatcher brltty system-config-printer hplip ibus*}"
 # Cai them
-ADD_PKGS="${ADD_PKGS:-systemd-zram-generator tlp thermald fcitx5 fcitx5-unikey fcitx5-config-qt fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 fcitx5-frontend-qt5 im-config intel-media-va-driver-non-free vainfo swh-plugins}"
+ADD_PKGS="${ADD_PKGS:-systemd-zram-generator tlp thermald fcitx5 fcitx5-unikey fcitx5-config-qt fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 fcitx5-frontend-qt5 im-config intel-media-va-driver-non-free vainfo swh-plugins zenity}"
 # Tat dich vu nen
-DISABLE_UNITS="${DISABLE_UNITS:-cups.service cups-browsed.service ModemManager.service apt-daily.timer apt-daily-upgrade.timer}"
+DISABLE_UNITS="${DISABLE_UNITS:-cups.service cups-browsed.service ModemManager.service apt-daily.timer apt-daily-upgrade.timer avahi-daemon.service avahi-daemon.socket man-db.timer motd-news.timer fwupd-refresh.timer e2scrub_all.timer update-notifier-download.timer update-notifier-motd.timer ua-timer.timer unattended-upgrades.service NetworkManager-wait-online.service}"
 # Kernel moi, cai xong se khoa update
 KERNEL_PKG="${KERNEL_PKG:-linux-generic-hwe-24.04}"
+# Phien ban kernel toi thieu chap nhan (ha xuong neu HWE chua len ban nay)
+MIN_KERNEL="${MIN_KERNEL:-6.19}"
+# Nang kernel HWE len ISO (true/false). false = giu nguyen kernel + initrd cua ISO goc (an toan nhat)
+UPGRADE_KERNEL="${UPGRADE_KERNEL:-false}"
+# Tu dong cap nhat goi: off | security | all (khong bao gio dong vao kernel/grub/casper)
+AUTO_UPDATE="${AUTO_UPDATE:-off}"
+# Mui gio mac dinh (xem danh sach: timedatectl list-timezones)
+TIMEZONE="${TIMEZONE:-Asia/Ho_Chi_Minh}"
+case "$UPGRADE_KERNEL" in true|false) ;; *) echo "UPGRADE_KERNEL phai la true hoac false"; exit 1;; esac
+case "$AUTO_UPDATE" in off|security|all) ;; *) echo "AUTO_UPDATE phai la off, security hoac all"; exit 1;; esac
 # ---------------------------------------------
 
 R="$WORK/root"
@@ -94,11 +104,15 @@ apt-get update
 
 # --- Nang kernel HWE moi nhat roi KHOA ---
 # Kernel nay duoc chep len ISO o ngoai chroot de USB live dung
-apt-get -y install --install-recommends "$KERNEL_PKG"
-newk=$(ls /boot/vmlinuz-* | sed 's|.*/vmlinuz-||' | sort -V | tail -1)
-if ! dpkg --compare-versions "$newk" ge 6.19; then echo "Kernel moi nhat chi la $newk (< 6.19)"; exit 1; fi
-[ -s "/boot/initrd.img-$newk" ] || update-initramfs -c -k "$newk"
-echo "Kernel mac dinh sau khi cai: $newk"
+if [ "$UPGRADE_KERNEL" = "true" ]; then
+  apt-get -y install --install-recommends "$KERNEL_PKG"
+  newk=$(ls /boot/vmlinuz-* | sed 's|.*/vmlinuz-||' | sort -V | tail -1)
+  if ! dpkg --compare-versions "$newk" ge "$MIN_KERNEL"; then echo "Kernel moi nhat chi la $newk (< $MIN_KERNEL). Ha MIN_KERNEL neu chap nhan."; exit 1; fi
+  [ -s "/boot/initrd.img-$newk" ] || update-initramfs -c -k "$newk"
+  echo "Kernel mac dinh sau khi cai: $newk"
+else
+  echo "Giu nguyen kernel cua ISO goc (UPGRADE_KERNEL=false)"
+fi
 dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'linux-image*' 'linux-headers*' 'linux-modules*' 'linux-generic*' 2>/dev/null \
   | awk '$1=="ii"{print $2}' | xargs -r apt-mark hold
 
@@ -110,6 +124,7 @@ for m in $(dpkg-query -W -f='${Package}\n' 'mint-meta*' 2>/dev/null); do
   done
 done
 core='^(Purg|Remv) (xfce4-session|xfce4-panel|xfdesktop4|thunar|firefox|casper|ubiquity|network-manager|xorg|xserver-xorg|lightdm|linux-image|pipewire|wireplumber|mintstick)'
+set -f
 for pat in $REMOVE_PKGS; do
   for p in $(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' "$pat" 2>/dev/null | awk '$1=="ii"{print $2}'); do
     plan=$(apt-get -s purge "$p")
@@ -121,12 +136,22 @@ for pat in $REMOVE_PKGS; do
   done
 done
 
+set +f
+
 # --- Cai them ---
 plan=$(apt-get -s install --no-install-recommends $ADD_PKGS)
 if grep -q '^Remv ' <<<"$plan"; then
   echo "::warning::Cai them se go cac goi: $(awk '$1=="Remv"{printf "%s ",$2}' <<<"$plan")"
 fi
 apt-get -y install --no-install-recommends $ADD_PKGS
+
+# Don goi mo coi sau khi go app, co kiem tra truoc (dry-run)
+plan=$(apt-get -s autoremove --purge)
+if grep -Eq "$core" <<<"$plan"; then
+  echo "::warning::autoremove se cham goi loi, BO QUA"
+else
+  apt-get -y autoremove --purge
+fi
 
 # --- Cau hinh he thong ---
 {
@@ -333,13 +358,121 @@ Layout=
 PROFILE
 
 for u in $DISABLE_UNITS; do
+  if [ "$AUTO_UPDATE" != "off" ]; then
+    case "$u" in apt-daily.timer|apt-daily-upgrade.timer|unattended-upgrades.service) continue;; esac
+  fi
   systemctl disable "$u" 2>/dev/null || true
 done
 
-# Tao lai initramfs (co casper) cho kernel moi, sau khi da cau hinh xong
-newk=$(ls /boot/vmlinuz-* | sed 's|.*/vmlinuz-||' | sort -V | tail -1)
-update-initramfs -u -k "$newk"
-lsinitramfs "/boot/initrd.img-$newk" | grep 'scripts/casper' >/dev/null || { echo "initrd thieu casper"; exit 1; }
+# --- Mui gio mac dinh ---
+if [ -e "/usr/share/zoneinfo/$TIMEZONE" ]; then
+  ln -sf "/usr/share/zoneinfo/$TIMEZONE" /etc/localtime
+  echo "$TIMEZONE" > /etc/timezone
+else
+  echo "::warning::Mui gio '$TIMEZONE' khong hop le, giu nguyen mui gio cu"
+fi
+
+# Cong cu chon lai mui gio ngay tren may dang chay (Menu -> Chon mui gio)
+cat > /usr/local/bin/chon-mui-gio <<'TZPICK'
+#!/usr/bin/env bash
+cur=$(timedatectl show -p Timezone --value 2>/dev/null)
+tz=$(timedatectl list-timezones | zenity --list --title="Chon mui gio" \
+  --text="Hien tai: ${cur}" --column="Mui gio" --width=380 --height=520) || exit 0
+[ -n "$tz" ] || exit 0
+if sudo timedatectl set-timezone "$tz"; then
+  zenity --info --text="Da dat mui gio: $tz" 2>/dev/null || true
+else
+  zenity --error --text="Khong dat duoc mui gio" 2>/dev/null || true
+fi
+TZPICK
+chmod 755 /usr/local/bin/chon-mui-gio
+cat > /usr/share/applications/chon-mui-gio.desktop <<'TZDESK'
+[Desktop Entry]
+Type=Application
+Name=Chon mui gio
+Name[vi]=Chọn múi giờ
+Comment=Doi mui gio he thong
+Exec=/usr/local/bin/chon-mui-gio
+Icon=preferences-system-time
+Categories=Settings;System;
+TZDESK
+
+# --- Tu dong cap nhat (off | security | all), khong bao gio dong vao kernel/grub/casper ---
+if [ "$AUTO_UPDATE" != "off" ]; then
+  . /etc/os-release
+  base="${UBUNTU_CODENAME:-noble}"
+  mintc="${VERSION_CODENAME:-zena}"
+  apt-get -y install --no-install-recommends unattended-upgrades
+  cat > /etc/apt/apt.conf.d/20auto-upgrades <<'AUTOPER'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+AUTOPER
+  {
+    echo '#clear Unattended-Upgrade::Allowed-Origins;'
+    echo '#clear Unattended-Upgrade::Origins-Pattern;'
+    echo 'Unattended-Upgrade::Origins-Pattern {'
+    echo "  \"origin=Ubuntu,codename=${base}-security\";"
+    if [ "$AUTO_UPDATE" = "all" ]; then
+      echo "  \"origin=Ubuntu,codename=${base}-updates\";"
+      echo "  \"origin=linuxmint,codename=${mintc}\";"
+    fi
+    echo '};'
+    echo 'Unattended-Upgrade::Package-Blacklist { "linux-"; "grub"; "casper"; "ubiquity"; "initramfs-tools"; };'
+    echo 'Unattended-Upgrade::Automatic-Reboot "false";'
+    echo 'Unattended-Upgrade::Remove-Unused-Dependencies "false";'
+    echo 'Unattended-Upgrade::MinimalSteps "true";'
+    echo 'Unattended-Upgrade::Skip-Updates-On-Metered-Connections "true";'
+  } > /etc/apt/apt.conf.d/52auto-update-custom
+  if [ "$AUTO_UPDATE" = "all" ] && ! apt-cache policy | grep -q 'o=linuxmint'; then
+    echo "::warning::Khong thay origin linuxmint trong apt-cache policy, mau cap nhat Mint co the khong khop"
+  fi
+fi
+
+# --- Firefox: tat AV1 (N4020 khong giai ma phan cung duoc), giam ghi USB, bo man hinh lan dau ---
+# Kiem tra sau khi boot: mo about:policies, phai thay "Active"
+mkdir -p /etc/firefox/policies
+cat > /etc/firefox/policies/policies.json <<'FFPOLICY'
+{
+  "policies": {
+    "DisableTelemetry": true,
+    "DisableFirefoxStudies": true,
+    "DontCheckDefaultBrowser": true,
+    "OverrideFirstRunPage": "",
+    "OverridePostUpdatePage": "",
+    "Preferences": {
+      "media.av1.enabled": { "Value": false, "Status": "default" },
+      "browser.cache.disk.enable": { "Value": false, "Status": "default" },
+      "browser.sessionstore.interval": { "Value": 300000, "Status": "default" }
+    }
+  }
+}
+FFPOLICY
+
+# Nap san Firefox vao RAM sau khi dang nhap (USB doc lan dau rat cham)
+cat > /etc/xdg/autostart/firefox-warmup.desktop <<'FFWARM'
+[Desktop Entry]
+Type=Application
+Name=Firefox warm-up
+Exec=sh -c 'grep -qw boot=casper /proc/cmdline && { sleep 15; nice -n 19 cat /usr/lib/firefox/libxul.so /usr/lib/firefox/firefox >/dev/null 2>&1; } || true'
+FFWARM
+
+# An cac app chay nen khong can tren USB live (khong go, chi tat tu khoi dong)
+for a in mintupdate mintreport mintwelcome; do
+  f="/etc/xdg/autostart/$a.desktop"
+  if [ -f "$f" ]; then
+    sed -i '0,/^\[Desktop Entry\]/s//[Desktop Entry]\nHidden=true/' "$f"
+  fi
+done
+
+# Dong bo gio sau khi mang len (RTC Chromebook co the lech -> loi chung chi TLS)
+systemctl enable systemd-timesyncd.service 2>/dev/null || true
+
+# Tao lai initramfs (co casper) cho kernel moi, sau khi da cau hinh xong (chi khi nang kernel)
+if [ "$UPGRADE_KERNEL" = "true" ]; then
+  newk=$(ls /boot/vmlinuz-* | sed 's|.*/vmlinuz-||' | sort -V | tail -1)
+  update-initramfs -u -k "$newk"
+  lsinitramfs "/boot/initrd.img-$newk" | grep 'scripts/casper' >/dev/null || { echo "initrd thieu casper"; exit 1; }
+fi
 
 # --- Don dep ---
 : > /etc/machine-id
@@ -351,7 +484,8 @@ EOF
 # File tuy bien rieng: mint-remaster/overlay/etc/... se duoc chep vao he thong
 [ -d "$OVERLAY" ] && cp -r --preserve=mode "$OVERLAY/." "$R/"
 
-chroot "$R" /usr/bin/env KERNEL_PKG="$KERNEL_PKG" \
+chroot "$R" /usr/bin/env KERNEL_PKG="$KERNEL_PKG" MIN_KERNEL="$MIN_KERNEL" \
+  UPGRADE_KERNEL="$UPGRADE_KERNEL" AUTO_UPDATE="$AUTO_UPDATE" TIMEZONE="$TIMEZONE" \
   REMOVE_PKGS="$REMOVE_PKGS" ADD_PKGS="$ADD_PKGS" \
   DISABLE_UNITS="$DISABLE_UNITS" DISABLE_RDD_SANDBOX="$DISABLE_RDD_SANDBOX" \
   bash /tmp/customize.sh
@@ -387,17 +521,26 @@ rm -f "$R/etc/resolv.conf"
 mv -T "$R/etc/resolv.conf.orig" "$R/etc/resolv.conf" 2>/dev/null || ln -s ../run/systemd/resolve/stub-resolv.conf "$R/etc/resolv.conf"
 cleanup
 
-# USB live boot bang kernel nam tren ISO -> phai thay ca vmlinuz va initrd
-newk=$(ls "$R"/boot/vmlinuz-* | sed 's|.*/vmlinuz-||' | sort -V | tail -1)
-initrd_path=$(awk '$1=="initrd"{print $2; exit}' "$STAGE/boot/grub/grub.cfg")
-[[ "$initrd_path" == /casper/* ]] || { echo "Khong doc duoc duong dan initrd tu grub.cfg"; exit 1; }
-cp "$R/boot/vmlinuz-$newk" "$STAGE/casper/vmlinuz"
-cp "$R/boot/initrd.img-$newk" "$STAGE$initrd_path"
+# USB live boot bang kernel nam tren ISO -> khi nang kernel phai thay ca vmlinuz va initrd.
+# Khi UPGRADE_KERNEL=false thi giu nguyen hai file nay tu ISO goc.
+KERNEL_MAPS=()
+KERNEL_MD5=()
+KERNEL_DROP=''
+if [ "$UPGRADE_KERNEL" = "true" ]; then
+  newk=$(ls "$R"/boot/vmlinuz-* | sed 's|.*/vmlinuz-||' | sort -V | tail -1)
+  initrd_path=$(awk '$1=="initrd"{print $2; exit}' "$STAGE/boot/grub/grub.cfg")
+  [[ "$initrd_path" == /casper/* ]] || { echo "Khong doc duoc duong dan initrd tu grub.cfg"; exit 1; }
+  cp "$R/boot/vmlinuz-$newk" "$STAGE/casper/vmlinuz"
+  cp "$R/boot/initrd.img-$newk" "$STAGE$initrd_path"
+  KERNEL_MAPS=(-map "$STAGE/casper/vmlinuz" /casper/vmlinuz -map "$STAGE$initrd_path" "$initrd_path")
+  KERNEL_MD5=(./casper/vmlinuz ".$initrd_path")
+  KERNEL_DROP='|vmlinuz|initrd[^ ]*'
+fi
 
 echo "== 5. Dong goi squashfs (zstd, giai nen nhanh tren CPU yeu) =="
 du -sx --block-size=1 "$R" | cut -f1 > "$STAGE/casper/filesystem.size"
 mksquashfs "$R" "$STAGE/casper/filesystem.squashfs" \
-  -comp zstd -Xcompression-level 19 -b 1M -noappend -no-progress \
+  -comp zstd -Xcompression-level 19 -b 256K -noappend -no-progress \
   -wildcards -e 'var/cache/apt/archives/*.deb' 'tmp/*' 'var/tmp/*'
 if findmnt -rn -o TARGET | grep -q "^$R/"; then echo "Con mount trong $R, dung lai"; exit 1; fi
 rm -rf --one-file-system "$R"
@@ -423,18 +566,17 @@ if [ -f "$lb" ]; then
 fi
 
 echo "== 7. Cap nhat md5sum.txt =="
-grep -vE ' \./(casper/(filesystem\.(squashfs|manifest|size)|vmlinuz|initrd[^ ]*)|boot/grub/(grub|loopback)\.cfg)$' \
+grep -vE ' \./(casper/(filesystem\.(squashfs|manifest|size)'"$KERNEL_DROP"')|boot/grub/(grub|loopback)\.cfg)$' \
   "$WORK/md5sum.txt" > "$WORK/md5sum.new"
 ( cd "$STAGE" && md5sum ./casper/filesystem.squashfs ./casper/filesystem.manifest \
-    ./casper/filesystem.size ./casper/vmlinuz ".$initrd_path" ./boot/grub/grub.cfg ./boot/grub/loopback.cfg ) >> "$WORK/md5sum.new"
+    ./casper/filesystem.size "${KERNEL_MD5[@]}" ./boot/grub/grub.cfg ./boot/grub/loopback.cfg ) >> "$WORK/md5sum.new"
 
 echo "== 8. Tao ISO moi (giu nguyen cau truc boot cua ISO goc) =="
 xorriso -indev "$ISO" -outdev "$OUTISO" \
   -map "$STAGE/casper/filesystem.squashfs" /casper/filesystem.squashfs \
   -map "$STAGE/casper/filesystem.manifest" /casper/filesystem.manifest \
   -map "$STAGE/casper/filesystem.size" /casper/filesystem.size \
-  -map "$STAGE/casper/vmlinuz" /casper/vmlinuz \
-  -map "$STAGE$initrd_path" "$initrd_path" \
+  "${KERNEL_MAPS[@]}" \
   -map "$STAGE/boot/grub/grub.cfg" /boot/grub/grub.cfg \
   -map "$STAGE/boot/grub/loopback.cfg" /boot/grub/loopback.cfg \
   -map "$WORK/md5sum.new" /md5sum.txt \

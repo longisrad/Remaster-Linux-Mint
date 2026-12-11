@@ -176,6 +176,16 @@ echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT i915.enable_psr=0 
 # Xoa bieu tuong "Install Linux Mint" tren Desktop/Menu cho ban chay USB
 rm -f /usr/share/applications/ubiquity*.desktop /etc/skel/Desktop/ubiquity*.desktop
 
+# Tat man hinh cam ung (Xorg bo qua thiet bi); touchpad va chuot khong bi anh huong
+mkdir -p /etc/X11/xorg.conf.d
+cat > /etc/X11/xorg.conf.d/99-no-touchscreen.conf <<'NOTOUCH'
+Section "InputClass"
+    Identifier "disable touchscreen"
+    MatchIsTouchscreen "on"
+    Option "Ignore" "on"
+EndSection
+NOTOUCH
+
 # Chon fcitx5 lam bo go mac dinh + tu khoi dong cung Xfce
 echo 'run_im fcitx5' > /etc/skel/.xinputrc
 mkdir -p /etc/xdg/autostart
@@ -481,6 +491,114 @@ fi
 apt-get clean
 rm -rf /var/lib/apt/lists/* /tmp/* /root/.bash_history
 rm -f /usr/sbin/policy-rc.d
+# Script kiem tra cac mod + bieu tuong san tren man hinh chinh
+cat > /usr/local/bin/kiem-tra <<'KIEMTRA'
+#!/usr/bin/env bash
+# Chay tren Live USB da boot, bang user thuong (KHONG sudo): bash kiem-tra.sh
+P=0; F=0
+ok()  { echo "  [OK]  $1"; P=$((P+1)); }
+bad() { echo "  [LOI] $1"; F=$((F+1)); }
+t()   { local d=$1; shift; if "$@" >/dev/null 2>&1; then ok "$d"; else bad "$d"; fi; }
+has() { grep -qF -- "$2" "$1"; }
+inst(){ dpkg-query -W -f='${db:Status-Abbrev}\n' "$1" 2>/dev/null | grep -q '^ii'; }
+h()   { echo; echo "== $1 =="; }
+
+h "Goi da go (khong duoc con)"
+set -f
+for p in thunderbird hexchat transmission-gtk pidgin hypnotix rhythmbox warpinator webapp-manager thingy drawing simple-scan onboard sticky mintbackup timeshift mintwelcome orca speech-dispatcher brltty system-config-printer hplip 'ibus*'; do
+  left=$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' "$p" 2>/dev/null | awk '$1=="ii"{printf "%s ",$2}')
+  if [ -z "$left" ]; then ok "$p"; else bad "con: $left"; fi
+done
+set +f
+
+h "Goi can co"
+for p in libreoffice-writer libreoffice-calc libreoffice-impress systemd-zram-generator tlp thermald fcitx5 fcitx5-unikey fcitx5-config-qt fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 fcitx5-frontend-qt5 im-config intel-media-va-driver-non-free vainfo swh-plugins zenity; do
+  t "$p" inst "$p"
+done
+
+h "Kernel va goi bi khoa"
+echo "  Kernel: $(uname -r)"
+t "alsa-ucm-conf da hold" sh -c 'apt-mark showhold | grep -qx alsa-ucm-conf'
+t "kernel da hold" sh -c 'apt-mark showhold | grep -q "^linux-image"'
+for a in i915.enable_psr=0 mem_sleep_default=s2idle persistent; do t "cmdline: $a" grep -qw -- "$a" /proc/cmdline; done
+t "PSR dang tat (can sudo)" sh -c 'sudo -n cat /sys/module/i915/parameters/enable_psr | grep -qx 0'
+t "suspend s2idle" grep -qF '[s2idle]' /sys/power/mem_sleep
+t "grub cho ban cai dat" test -f /etc/default/grub.d/99-chromebook.cfg
+
+h "zram va dich vu"
+t "swap zram dang bat" sh -c 'swapon --show=NAME --noheadings | grep -q zram'
+t "swappiness=100" grep -qx 100 /proc/sys/vm/swappiness
+t "page-cluster=0" grep -qx 0 /proc/sys/vm/page-cluster
+units="cups.service cups-browsed.service ModemManager.service avahi-daemon.service avahi-daemon.socket man-db.timer motd-news.timer fwupd-refresh.timer e2scrub_all.timer update-notifier-download.timer update-notifier-motd.timer ua-timer.timer NetworkManager-wait-online.service"
+if [ -f /etc/apt/apt.conf.d/52auto-update-custom ]; then
+  echo "  Auto update: BAT"
+else
+  echo "  Auto update: TAT"
+  units="$units apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service"
+fi
+for u in $units; do
+  s=$(systemctl is-enabled "$u" 2>/dev/null)
+  if [ "$s" = enabled ]; then bad "$u van enabled"; else ok "$u (${s:-khong co})"; fi
+done
+t "timesyncd enabled" systemctl is-enabled systemd-timesyncd
+
+h "Bo go tieng Viet"
+for v in GTK_IM_MODULE=fcitx QT_IM_MODULE=fcitx XMODIFIERS=@im=fcitx LIBVA_DRIVER_NAME=iHD MOZ_X11_EGL=1; do t "$v" has /etc/environment "$v"; done
+t "fcitx5 dang chay" pgrep -x fcitx5
+t "profile co unikey" has "$HOME/.config/fcitx5/profile" unikey
+
+h "Am thanh"
+t "plugin limiter" test -f /usr/lib/ladspa/fast_lookahead_limiter_1913.so
+t "sink Chromebook that" sh -c 'pactl list short sinks | grep -q sofglkda7219'
+t "sink speaker_protected" sh -c 'pactl list short sinks | grep -q speaker_protected'
+echo "  Sink mac dinh: $(pactl get-default-sink 2>/dev/null)"
+
+h "Ban phim va video"
+t "keyd dang chay" systemctl is-active keyd
+t "cros.conf" test -s /etc/keyd/cros.conf
+t "libinput quirks" test -s /etc/libinput/local-overrides.quirks
+t "VA-API giai ma H264" sh -c 'LIBVA_DRIVER_NAME=iHD vainfo 2>/dev/null | grep -q "H264.*VLD"'
+
+t "da tat cam ung" test -f /etc/X11/xorg.conf.d/99-no-touchscreen.conf
+
+h "Firefox, mui gio, tuy chinh Live"
+t "policies.json" has /etc/firefox/policies/policies.json media.av1.enabled
+echo "  Mui gio: $(timedatectl show -p Timezone --value)"
+t "chon-mui-gio" test -x /usr/local/bin/chon-mui-gio
+t "khong con icon cai dat" sh -c '! ls "$HOME"/Desktop/ubiquity*.desktop'
+t "khong khoa man hinh khi gap nap" sh -c 'xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/lock-screen-suspend-hibernate | grep -qx false'
+for a in mintupdate mintreport mintwelcome; do
+  f=/etc/xdg/autostart/$a.desktop
+  [ -f "$f" ] && t "$a khong tu khoi dong" has "$f" Hidden=true
+done
+
+h "Luu du lieu USB"
+t "usb-persist enabled" systemctl is-enabled usb-persist
+t "co phan vung casper-rw" sh -c 'lsblk -rno LABEL | grep -qxE "casper-rw|writable"'
+
+echo; echo "Tong: $P OK, $F LOI"
+KIEMTRA
+chmod 755 /usr/local/bin/kiem-tra
+
+mkdir -p /etc/skel/Desktop
+cat > /etc/skel/Desktop/kiem-tra.desktop <<'KTDESK'
+[Desktop Entry]
+Type=Application
+Name=Kiem tra remaster
+Exec=xfce4-terminal --hold -x /usr/local/bin/kiem-tra
+Icon=utilities-terminal
+Terminal=false
+KTDESK
+chmod 755 /etc/skel/Desktop/kiem-tra.desktop
+
+# Danh dau tin cay de Xfce khong hoi khi mo bieu tuong
+cat > /etc/xdg/autostart/kiem-tra-trust.desktop <<'KTTRUST'
+[Desktop Entry]
+Type=Application
+Name=Trust Check Icon
+Exec=sh -c 'f="$(xdg-user-dir DESKTOP)/kiem-tra.desktop"; [ -f "$f" ] && gio set "$f" metadata::xfce-exe-checksum "$(sha256sum "$f" | cut -d" " -f1)"'
+KTTRUST
+
 EOF
 
 # File tuy bien rieng: mint-remaster/overlay/etc/... se duoc chep vao he thong
